@@ -11,6 +11,9 @@
   const state = {
     mode: "lit",
     theme: "light",
+    layoutMode: "split",
+    splitRatio: 50,
+    fontSize: 16,
     hasApiKey: false,
     apiKeyMasked: "",
     selectedModel: "",
@@ -37,6 +40,16 @@
   const btnApiSettings = document.getElementById("btn-api-settings");
   const btnThemeToggle = document.getElementById("btn-theme-toggle");
   const statusBar = document.getElementById("status-bar");
+
+  // 版面配置控制列 DOM
+  const btnLayoutToggle = document.getElementById("btn-layout-toggle");
+  const splitRatioControls = document.getElementById("split-ratio-controls");
+  const ratioPresetBtns = document.querySelectorAll(".ratio-preset");
+  const splitRatioSlider = document.getElementById("split-ratio-slider");
+  const splitRatioLabel = document.getElementById("split-ratio-label");
+  const btnFontDec = document.getElementById("btn-font-dec");
+  const btnFontInc = document.getElementById("btn-font-inc");
+  const fontSizeLabel = document.getElementById("font-size-label");
 
   // 文學模式 DOM
   const litInput = document.getElementById("lit-input");
@@ -110,6 +123,47 @@
     state.theme = theme === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", state.theme);
     btnThemeToggle.textContent = state.theme === "dark" ? "☀️ 淺色" : "🌙 深色";
+  }
+
+  function applyLayoutPrefs(layoutMode, splitRatio, fontSize) {
+    const mode = layoutMode === "stacked" ? "stacked" : "split";
+    const ratio = Math.max(30, Math.min(70, parseInt(splitRatio, 10) || 50));
+    const size = Math.max(14, Math.min(22, parseInt(fontSize, 10) || 16));
+
+    state.layoutMode = mode;
+    state.splitRatio = ratio;
+    state.fontSize = size;
+
+    document.documentElement.setAttribute("data-layout", mode);
+    document.documentElement.style.setProperty("--left-col-fr", `${ratio}fr`);
+    document.documentElement.style.setProperty("--right-col-fr", `${100 - ratio}fr`);
+    document.documentElement.style.setProperty("--reader-font-size", `${size}px`);
+
+    const isStacked = mode === "stacked";
+    btnLayoutToggle.textContent = isStacked ? "☰ 上下堆疊" : "◫ 左右並排";
+    btnLayoutToggle.setAttribute("aria-pressed", String(isStacked));
+    splitRatioControls.classList.toggle("is-disabled", isStacked);
+
+    splitRatioSlider.value = String(ratio);
+    splitRatioLabel.textContent = `${ratio}:${100 - ratio}`;
+    ratioPresetBtns.forEach((btn) => {
+      btn.classList.toggle("active", parseInt(btn.dataset.ratio, 10) === ratio);
+    });
+
+    fontSizeLabel.textContent = `${size}px`;
+    btnFontDec.disabled = size <= 14;
+    btnFontInc.disabled = size >= 22;
+  }
+
+  async function persistUiPrefs() {
+    const api = getPyApi();
+    if (!api) return;
+    await api.save_ui_prefs({
+      layout_mode: state.layoutMode,
+      split_ratio: state.splitRatio,
+      font_size: state.fontSize,
+      theme: state.theme,
+    });
   }
 
   function switchMode(mode) {
@@ -424,6 +478,41 @@
     applyTheme(next);
     const api = getPyApi();
     if (api) await api.set_theme(next);
+  });
+
+  btnLayoutToggle.addEventListener("click", async () => {
+    const nextMode = state.layoutMode === "split" ? "stacked" : "split";
+    applyLayoutPrefs(nextMode, state.splitRatio, state.fontSize);
+    await persistUiPrefs();
+  });
+
+  ratioPresetBtns.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const nextRatio = parseInt(btn.dataset.ratio, 10) || 50;
+      applyLayoutPrefs(state.layoutMode, nextRatio, state.fontSize);
+      await persistUiPrefs();
+    });
+  });
+
+  splitRatioSlider.addEventListener("input", () => {
+    const nextRatio = parseInt(splitRatioSlider.value, 10) || 50;
+    applyLayoutPrefs(state.layoutMode, nextRatio, state.fontSize);
+  });
+
+  splitRatioSlider.addEventListener("change", async () => {
+    await persistUiPrefs();
+  });
+
+  btnFontDec.addEventListener("click", async () => {
+    if (state.fontSize <= 14) return;
+    applyLayoutPrefs(state.layoutMode, state.splitRatio, state.fontSize - 1);
+    await persistUiPrefs();
+  });
+
+  btnFontInc.addEventListener("click", async () => {
+    if (state.fontSize >= 22) return;
+    applyLayoutPrefs(state.layoutMode, state.splitRatio, state.fontSize + 1);
+    await persistUiPrefs();
   });
 
   modelSelect.addEventListener("change", async () => {
@@ -936,6 +1025,8 @@
     setEmptyPane(paperTgtPane, "論文忠實翻譯會逐段即時顯示於此。");
     renderVocabTable();
 
+    applyLayoutPrefs(state.layoutMode, state.splitRatio, state.fontSize);
+
     const api = getPyApi();
     if (!api) return;
 
@@ -945,6 +1036,7 @@
       state.apiKeyMasked = init.api_key_masked;
       state.selectedModel = init.model || "";
       applyTheme(init.theme || "light");
+      applyLayoutPrefs(init.layout_mode || "split", init.split_ratio || 50, init.font_size || 16);
       updateApiKeyBadge();
       if (state.selectedModel) {
         modelCustom.value = state.selectedModel;

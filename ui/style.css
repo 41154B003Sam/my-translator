@@ -1,6 +1,9 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
+  --left-col-fr: 50fr;
+  --right-col-fr: 50fr;
+  --reader-font-size: 16px;
   --bg: #faf8f5;
   --surface: #ffffff;
   --surface-alt: #f3efe9;
@@ -411,12 +414,77 @@ textarea:focus {
   background: var(--danger-hover);
 }
 
+/* 閱讀版面配置控制列 */
+.layout-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  max-width: 1500px;
+  width: 100%;
+  margin: 0.75rem auto 0;
+  padding: 0.5rem 1.25rem;
+}
+
+.layout-group {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  padding: 0.3rem 0.65rem;
+  box-shadow: var(--shadow);
+}
+
+.layout-group.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.layout-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-right: 0.15rem;
+}
+
+.ratio-preset.active {
+  background: var(--badge-bg);
+  color: var(--badge-text);
+  border-color: var(--primary);
+}
+
+#split-ratio-slider {
+  width: 96px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.font-size-label {
+  min-width: 42px;
+  text-align: center;
+  font-size: 0.86rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 /* 左右雙語對照閱讀區 */
 .bilingual-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, var(--left-col-fr)) minmax(0, var(--right-col-fr));
   gap: 1rem;
   min-height: 360px;
+}
+
+[data-layout="stacked"] .bilingual-grid {
+  grid-template-columns: 1fr;
+}
+
+[data-layout="stacked"] .pane {
+  max-height: 44vh;
 }
 
 .pane {
@@ -445,7 +513,7 @@ textarea:focus {
   padding: 1rem 1.15rem;
   overflow-y: auto;
   flex: 1;
-  font-size: 1.02rem;
+  font-size: var(--reader-font-size);
   line-height: 1.85;
 }
 

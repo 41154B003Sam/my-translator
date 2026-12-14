@@ -35,6 +35,30 @@
     <!-- 全域狀態訊息條 -->
     <div id="status-bar" class="status-bar hidden" role="status" aria-live="polite"></div>
 
+    <!-- 閱讀版面配置控制列（文學與 Paper 模式同步套用） -->
+    <div class="layout-bar" aria-label="閱讀版面配置">
+      <div class="layout-group">
+        <span class="layout-label">版面排列</span>
+        <button type="button" id="btn-layout-toggle" class="btn btn-secondary btn-sm" aria-pressed="false">◫ 左右並排</button>
+      </div>
+
+      <div id="split-ratio-controls" class="layout-group">
+        <span class="layout-label">左右比例</span>
+        <button type="button" class="btn btn-secondary btn-sm ratio-preset" data-ratio="40">40:60</button>
+        <button type="button" class="btn btn-secondary btn-sm ratio-preset active" data-ratio="50">50:50</button>
+        <button type="button" class="btn btn-secondary btn-sm ratio-preset" data-ratio="60">60:40</button>
+        <input type="range" id="split-ratio-slider" min="30" max="70" step="5" value="50" aria-label="調整左右欄寬比例">
+        <span id="split-ratio-label" class="muted-meta">50:50</span>
+      </div>
+
+      <div class="layout-group">
+        <span class="layout-label">閱讀字級</span>
+        <button type="button" id="btn-font-dec" class="btn btn-secondary btn-sm" aria-label="縮小閱讀字體">A-</button>
+        <span id="font-size-label" class="font-size-label">16px</span>
+        <button type="button" id="btn-font-inc" class="btn btn-secondary btn-sm" aria-label="放大閱讀字體">A+</button>
+      </div>
+    </div>
+
     <!-- ==================== 模式 A：文學作品模式 ==================== -->
     <main id="view-lit" class="workspace">
       <section class="panel input-panel">

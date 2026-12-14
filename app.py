@@ -25,9 +25,28 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 UI_INDEX = os.path.join(BASE_DIR, "ui", "index.html")
 
 
+def _clamp_int(value: Any, default: int, min_val: int, max_val: int) -> int:
+    try:
+        num = int(value)
+    except (ValueError, TypeError):
+        return default
+    return max(min_val, min(max_val, num))
+
+
+def _default_config() -> Dict[str, Any]:
+    return {
+        "api_key": "",
+        "model": "",
+        "theme": "light",
+        "layout_mode": "split",
+        "split_ratio": 50,
+        "font_size": 16,
+    }
+
+
 def _load_config() -> Dict[str, Any]:
     if not os.path.isfile(CONFIG_PATH):
-        return {"api_key": "", "model": "", "theme": "light"}
+        return _default_config()
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -36,10 +55,13 @@ def _load_config() -> Dict[str, Any]:
                     "api_key": str(data.get("api_key") or ""),
                     "model": str(data.get("model") or ""),
                     "theme": "dark" if data.get("theme") == "dark" else "light",
+                    "layout_mode": "stacked" if data.get("layout_mode") == "stacked" else "split",
+                    "split_ratio": _clamp_int(data.get("split_ratio"), 50, 30, 70),
+                    "font_size": _clamp_int(data.get("font_size"), 16, 14, 22),
                 }
     except Exception:
         pass
-    return {"api_key": "", "model": "", "theme": "light"}
+    return _default_config()
 
 
 def _save_config(cfg: Dict[str, Any]) -> None:
@@ -47,6 +69,9 @@ def _save_config(cfg: Dict[str, Any]) -> None:
         "api_key": str(cfg.get("api_key") or "").strip(),
         "model": str(cfg.get("model") or "").strip(),
         "theme": "dark" if cfg.get("theme") == "dark" else "light",
+        "layout_mode": "stacked" if cfg.get("layout_mode") == "stacked" else "split",
+        "split_ratio": _clamp_int(cfg.get("split_ratio"), 50, 30, 70),
+        "font_size": _clamp_int(cfg.get("font_size"), 16, 14, 22),
     }
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -79,6 +104,9 @@ class TranslatorAPI:
             "api_key_masked": _mask_key(key),
             "model": self._config.get("model", ""),
             "theme": self._config.get("theme", "light"),
+            "layout_mode": self._config.get("layout_mode", "split"),
+            "split_ratio": self._config.get("split_ratio", 50),
+            "font_size": self._config.get("font_size", 16),
         }
 
     def save_api_key(self, api_key: str) -> Dict[str, Any]:
@@ -100,6 +128,27 @@ class TranslatorAPI:
         self._config["theme"] = "dark" if theme == "dark" else "light"
         _save_config(self._config)
         return {"ok": True, "theme": self._config["theme"]}
+
+    def save_ui_prefs(self, prefs: Dict[str, Any]) -> Dict[str, Any]:
+        """儲存閱讀版面配置偏好（排列模式、左右欄寬比例、字體大小）至本機 config.json。"""
+        if not isinstance(prefs, dict):
+            return {"ok": False, "error": "無效的版面設定格式。"}
+        if "layout_mode" in prefs:
+            self._config["layout_mode"] = "stacked" if prefs["layout_mode"] == "stacked" else "split"
+        if "split_ratio" in prefs:
+            self._config["split_ratio"] = _clamp_int(prefs["split_ratio"], 50, 30, 70)
+        if "font_size" in prefs:
+            self._config["font_size"] = _clamp_int(prefs["font_size"], 16, 14, 22)
+        if "theme" in prefs:
+            self._config["theme"] = "dark" if prefs["theme"] == "dark" else "light"
+        _save_config(self._config)
+        return {
+            "ok": True,
+            "layout_mode": self._config["layout_mode"],
+            "split_ratio": self._config["split_ratio"],
+            "font_size": self._config["font_size"],
+            "theme": self._config["theme"],
+        }
 
     def fetch_models(self) -> Dict[str, Any]:
         """使用者主動點擊「更新模型清單」時，動態呼叫 GET /v1beta/models。"""
