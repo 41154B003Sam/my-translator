@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="light" data-layout="split">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Translator — 個人安全雙語文本翻譯器</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 頂部工具列 -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-title">My Translator</div>
+        <div class="mode-tabs" role="tablist" aria-label="翻譯模式">
+          <button type="button" id="tab-lit" class="mode-tab active" role="tab" aria-selected="true">📖 文學作品模式</button>
+          <button type="button" id="tab-paper" class="mode-tab" role="tab" aria-selected="false">📄 學術 Paper 模式</button>
+        </div>
+      </div>
+
+      <div class="toolbar-right">
+        <div class="model-picker">
+          <select id="model-select" aria-label="選擇 Gemini 模型">
+            <option value="">（尚未載入模型，請按右側更新或輸入自訂 ID）</option>
+          </select>
+          <input type="text" id="model-custom" placeholder="或直接輸入模型 ID（如 gemini-2.5-pro）" aria-label="自訂模型 ID">
+          <button type="button" id="btn-refresh-models" class="btn btn-secondary btn-sm" title="向 Google API 查詢您的金鑰可用模型">🔄 更新模型</button>
+        </div>
+
+        <button type="button" id="btn-api-settings" class="btn btn-secondary btn-sm">🔑 API 設定</button>
+        <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm" aria-label="切換深淺色主題">🌙 深色</button>
+      </div>
+    </header>
+
+    <!-- 全域狀態訊息條 -->
+    <div id="status-bar" class="status-bar hidden" role="status" aria-live="polite"></div>
+
+    <!-- 閱讀版面配置控制列（文學與 Paper 模式同步套用） -->
+    <div class="layout-bar" aria-label="閱讀版面配置">
+      <div class="layout-group">
+        <span class="layout-label">版面排列</span>
+        <button type="button" id="btn-layout-toggle" class="btn btn-secondary btn-sm" aria-pressed="false">◫ 左右並排</button>
+      </div>
+
+      <div id="split-ratio-controls" class="layout-group">
+        <span class="layout-label">左右比例</span>
+        <button type="button" class="btn btn-secondary btn-sm ratio-preset" data-ratio="40">40:60</button>
+        <button type="button" class="btn btn-secondary btn-sm ratio-preset active" data-ratio="50">50:50</button>
+        <button type="button" class="btn btn-secondary btn-sm ratio-preset" data-ratio="60">60:40</button>
+        <input type="range" id="split-ratio-slider" min="30" max="70" step="5" value="50" aria-label="調整左右欄寬比例">
+        <span id="split-ratio-label" class="muted-meta">50:50</span>
+      </div>
+
+      <div class="layout-group">
+        <span class="layout-label">閱讀字級</span>
+        <button type="button" id="btn-font-dec" class="btn btn-secondary btn-sm" aria-label="縮小閱讀字體">A-</button>
+        <span id="font-size-label" class="font-size-label">16px</span>
+        <button type="button" id="btn-font-inc" class="btn btn-secondary btn-sm" aria-label="放大閱讀字體">A+</button>
+      </div>
+    </div>
+
+    <!-- ==================== 模式 A：文學作品模式 ==================== -->
+    <main id="view-lit" class="workspace">
+      <section class="panel input-panel">
+        <div class="panel-header">
+          <div class="lit-title-group">
+            <h2>輸入外語文學段落或上傳書頁圖片</h2>
+            <span id="lit-img-count" class="badge hidden">0 張圖片</span>
+          </div>
+          <div class="actions">
+            <input type="file" id="lit-img-file-input" class="hidden" accept="image/png,image/jpeg,image/webp" multiple>
+            <button type="button" id="btn-lit-pick-img" class="btn btn-secondary btn-sm">🖼️ 上傳圖片</button>
+            <button type="button" id="btn-lit-clear" class="btn btn-secondary btn-sm">清空</button>
+            <button type="button" id="btn-lit-translate" class="btn btn-primary">✨ 開始文學翻譯與抽單字</button>
+          </div>
+        </div>
+        <div id="lit-img-dropzone" class="lit-dropzone" tabindex="0" role="button" aria-label="拖曳多張書頁圖片、點擊選圖或按 Ctrl+V 貼上截圖">
+          <span>📸 可點擊「上傳圖片」、直接<strong>拖曳多張 PNG / JPG / WEBP 書頁圖片</strong>至此，或在文學模式按 <strong>Ctrl+V</strong> 貼上截圖（建議單次 1～3 頁，避免過長觸發複述保護）</span>
+        </div>
+        <div id="lit-img-preview" class="lit-img-preview hidden" aria-label="已上傳的圖片預覽"></div>
+        <textarea id="lit-input" rows="4" placeholder="也可在此貼上或補充外語小說／散文段落（可純圖片、純文字，或兩者合併送出）⋯⋯"></textarea>
+      </section>
+
+      <!-- 左右雙語逐句對照區 -->
+      <section class="bilingual-grid" aria-label="文學雙語逐句對照">
+        <div class="pane">
+          <div class="pane-header">
+            <span>原文（滑鼠移至任一句同步螢光高亮，點擊對齊）</span>
+            <span id="lit-sent-count" class="muted-meta">0 句</span>
+          </div>
+          <div id="lit-src-pane" class="pane-body"></div>
+        </div>
+        <div class="pane">
+          <div class="pane-header">
+            <span>繁體中文譯文（含雙關／文化譯註）</span>
+            <span id="lit-usage-meta" class="muted-meta"></span>
+          </div>
+          <div id="lit-tgt-pane" class="pane-body"></div>
+        </div>
+      </section>
+
+      <!-- 單字與片語表區塊 -->
+      <section class="panel vocab-panel">
+        <div class="panel-header">
+          <div class="vocab-title-group">
+            <h2>📚 台灣高中程度（含）以上單字與片語表</h2>
+            <span id="vocab-count" class="badge">0 項</span>
+          </div>
+          <div class="actions">
+            <select id="vocab-level-filter" aria-label="依程度篩選單字">
+              <option value="ALL">全部程度</option>
+              <option value="高中基礎">高中基礎 (Level 3-4)</option>
+              <option value="高中進階">高中進階 (Level 5-6)</option>
+              <option value="大學">大學／文學進階</option>
+            </select>
+            <button type="button" id="btn-export-vocab" class="btn btn-secondary btn-sm" disabled>📑 匯出 CSV</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="vocab-table">
+            <thead>
+              <tr>
+                <th>單字 / 片語</th>
+                <th>詞性</th>
+                <th>核心釋義</th>
+                <th>在此句語境含義</th>
+                <th>程度</th>
+              </tr>
+            </thead>
+            <tbody id="vocab-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== 模式 B：學術 Paper 模式 ==================== -->
+    <main id="view-paper" class="workspace hidden">
+      <section class="panel paper-top-panel">
+        <input type="file" id="pdf-file-input" class="hidden" accept=".pdf,application/pdf">
+        <div id="pdf-dropzone" class="dropzone" tabindex="0" role="button" aria-label="拖曳或點擊選擇 PDF 論文檔案">
+          <div class="dropzone-icon">📄</div>
+          <div class="dropzone-text">
+            <strong>將學術 Paper 的 .pdf 檔案拖曳至此，或點擊選擇檔案</strong>
+            <span class="muted-meta">檔案完全於您的瀏覽器本地以 pdf.js 依雙欄閱讀順序抽字，不上傳任何第三方伺服器</span>
+          </div>
+          <button type="button" id="btn-pick-pdf" class="btn btn-secondary btn-sm">選擇 PDF 檔案</button>
+        </div>
+
+        <div id="pdf-info-bar" class="pdf-info-bar hidden">
+          <div class="pdf-meta-group">
+            <strong id="pdf-filename"></strong>
+            <span id="pdf-stats" class="muted-meta"></span>
+          </div>
+          <div class="actions">
+            <button type="button" id="btn-paper-translate" class="btn btn-primary">🚀 開始分段翻譯</button>
+            <button type="button" id="btn-paper-stop" class="btn btn-danger btn-sm hidden">⏹ 停止</button>
+            <button type="button" id="btn-paper-summarize" class="btn btn-secondary">🧠 生成論文摘要</button>
+          </div>
+        </div>
+
+        <!-- 分段翻譯進度條 -->
+        <div id="paper-progress-wrap" class="progress-wrap hidden">
+          <div class="progress-header">
+            <span id="paper-progress-text">準備翻譯中⋯⋯</span>
+            <span id="paper-progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="paper-progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <!-- 兩份 PDF 匯出控制列 -->
+        <div class="export-bar">
+          <button type="button" id="btn-export-summary-pdf" class="btn btn-secondary btn-sm" disabled>📥 匯出 ① 摘要精讀版 PDF</button>
+          <div class="export-group">
+            <select id="translation-pdf-layout" aria-label="全文翻譯 PDF 版型">
+              <option value="bilingual">雙語逐句對照版</option>
+              <option value="zh_only">純中文全文版</option>
+            </select>
+            <button type="button" id="btn-export-trans-pdf" class="btn btn-secondary btn-sm" disabled>📥 匯出 ② 忠實全文翻譯 PDF</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 結構化摘要預覽區 -->
+      <section id="paper-summary-panel" class="panel summary-panel hidden">
+        <div class="panel-header">
+          <h2>🧠 論文結構化精讀摘要</h2>
+          <button type="button" id="btn-toggle-summary" class="btn btn-secondary btn-sm">收合</button>
+        </div>
+        <div id="paper-summary-body" class="summary-body"></div>
+      </section>
+
+      <!-- Paper 左右雙語逐句對照區 -->
+      <section class="bilingual-grid" aria-label="論文雙語逐句對照">
+        <div class="pane">
+          <div class="pane-header">
+            <span>論文原文（逐段即時渲染，滑鼠對照高亮）</span>
+            <span id="paper-sent-count" class="muted-meta">0 句</span>
+          </div>
+          <div id="paper-src-pane" class="pane-body"></div>
+        </div>
+        <div class="pane">
+          <div class="pane-header">
+            <span>忠實學術中文翻譯（保留關鍵英文術語）</span>
+            <span id="paper-usage-meta" class="muted-meta"></span>
+          </div>
+          <div id="paper-tgt-pane" class="pane-body"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 專屬列印／另存 PDF 排版容器（螢幕預設隱藏，僅於 @media print 顯示） -->
+  <section id="print-sheet" class="print-sheet" aria-hidden="true"></section>
+
+  <!-- API Key 設定彈窗 -->
+  <dialog id="api-modal" class="modal" aria-labelledby="api-modal-title">
+    <form method="dialog" class="modal-card">
+      <div class="modal-header">
+        <h2 id="api-modal-title">🔑 Gemini API Key 設定</h2>
+        <button type="submit" class="btn btn-secondary btn-sm" value="cancel">關閉</button>
+      </div>
+      <p class="modal-desc">
+        金鑰只保存在您目前瀏覽器的 <code>localStorage</code>，本網頁僅在您主動點擊翻譯／摘要／更新模型時直連 Google 官方 API，絕不上傳任何第三方伺服器。
+      </p>
+      <div class="modal-status">
+        目前狀態：<strong id="api-key-status">尚未設定</strong>
+      </div>
+      <label class="field-label" for="api-key-input">輸入新的 Gemini API Key</label>
+      <input type="password" id="api-key-input" placeholder="貼上您的 Google AI Studio 金鑰" autocomplete="off">
+      <div class="modal-actions">
+        <button type="button" id="btn-clear-key" class="btn btn-danger btn-sm">清除金鑰</button>
+        <button type="button" id="btn-save-key" class="btn btn-primary">儲存金鑰</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script defer src="app.js"></script>
+</body>
+</html>
