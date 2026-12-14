@@ -158,6 +158,92 @@ def list_models(api_key: str) -> List[Dict[str, str]]:
     return unique
 
 
+def _check_candidate_finish_reason(candidate: Dict[str, Any]) -> None:
+    """檢查候選回覆的 finishReason，明確處理 RECITATION 版權複述保護。"""
+    reason = str((candidate or {}).get("finishReason") or "").strip().upper()
+    if reason == "RECITATION":
+        raise GeminiAPIError(
+            "內容觸發 Gemini 版權／文本複述保護（RECITATION），請減少單次上傳的圖片頁數（建議一次 1～3 頁）或縮短段落後重試。"
+        )
+
+
+_PROTECTED_DOT = "\uE000"
+_ABBREV_PATTERN = re.compile(
+    r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Fig|Figs|Eq|Eqs|Tab|Sec|Ch|Vol|No|pp|vs|etc|cf|al|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.",
+    re.IGNORECASE,
+)
+_MULTI_DOT_ABBREV = re.compile(r"\b(?:e\.g\.|i\.e\.|U\.S\.A?\.|U\.K\.|Ph\.D\.|a\.m\.|p\.m\.)", re.IGNORECASE)
+_DECIMAL_PATTERN = re.compile(r"(?<=\d)\.(?=\d)")
+_INITIAL_PATTERN = re.compile(r"\b([A-Z])\.(?=\s+[A-Z])")
+_SENT_SPLIT_PATTERN = re.compile(r'(?<=[.!?。！？])(?:["\'”’)\]]+)?\s+')
+
+
+def split_sentences_local(text: str, start_id: int = 1) -> List[Dict[str, Any]]:
+    """
+    在 Python 本地將原文切分為編號句子（[{id, src}, ...]），避免讓 Gemini 重複輸出原文觸發 RECITATION。
+    妥善保護常見英文縮寫（Mr., Dr., Fig., et al., e.g., i.e.）、姓名縮寫與小數點，不誤切句。
+    """
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return []
+
+    paragraphs = [p.strip() for p in re.split(r"\n+", raw) if p.strip()]
+    result: List[Dict[str, Any]] = []
+    next_id = int(start_id)
+
+    for para in paragraphs:
+        protected = _MULTI_DOT_ABBREV.sub(lambda m: m.group(0).replace(".", _PROTECTED_DOT), para)
+        protected = _ABBREV_PATTERN.sub(lambda m: m.group(0).replace(".", _PROTECTED_DOT), protected)
+        protected = _DECIMAL_PATTERN.sub(_PROTECTED_DOT, protected)
+        protected = _INITIAL_PATTERN.sub(lambda m: m.group(1) + _PROTECTED_DOT, protected)
+
+        parts = _SENT_SPLIT_PATTERN.split(protected)
+        for part in parts:
+            restored = part.replace(_PROTECTED_DOT, ".").strip()
+            if restored:
+                result.append({"id": next_id, "src": restored})
+                next_id += 1
+
+    return result
+
+
+def _merge_translations_with_local(
+    local_sents: List[Dict[str, Any]],
+    raw_items: List[Any],
+    include_note: bool = False,
+) -> List[Dict[str, Any]]:
+    """依 id 將模型回傳的譯文（tgt／note）與本地切分的原文（src）合併。"""
+    by_id: Dict[int, Dict[str, Any]] = {}
+    ordered_fallback: List[Dict[str, Any]] = []
+
+    for item in raw_items or []:
+        if not isinstance(item, dict):
+            continue
+        ordered_fallback.append(item)
+        raw_id = item.get("id")
+        try:
+            if raw_id is not None:
+                by_id[int(raw_id)] = item
+        except (ValueError, TypeError):
+            pass
+
+    merged: List[Dict[str, Any]] = []
+    for idx, src_item in enumerate(local_sents):
+        sid = src_item["id"]
+        matched = by_id.get(sid)
+        if matched is None and idx < len(ordered_fallback):
+            matched = ordered_fallback[idx]
+
+        tgt = str((matched or {}).get("tgt") or "").strip()
+        entry: Dict[str, Any] = {"id": sid, "src": src_item["src"], "tgt": tgt}
+        if include_note:
+            note_raw = (matched or {}).get("note")
+            entry["note"] = str(note_raw).strip() if note_raw is not None and str(note_raw).strip() else None
+        merged.append(entry)
+
+    return merged
+
+
 def _extract_json_object(raw_text: str) -> Dict[str, Any]:
     """從模型文字中穩健剝除 Markdown 圍欄並擷取最外層 JSON 物件。"""
     text = (raw_text or "").strip()
@@ -258,6 +344,8 @@ def _generate_json(
             raise GeminiAPIError(f"請求遭到安全過濾器阻擋（原因：{block_reason}）。")
         raise GeminiAPIError("Gemini 未回傳任何候選內容，請稍後再試。")
 
+    _check_candidate_finish_reason(candidates[0])
+
     parts = (candidates[0].get("content") or {}).get("parts") or []
     raw_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
     if not raw_text.strip():
@@ -274,25 +362,75 @@ def translate_literature(
     text: str = "",
     images: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
-    """文學作品模式：支援純文字與圖片上傳，逐句對齊翻譯（含雙關譯註）＋ 台灣高中（含）以上單字片語表。"""
+    """
+    文學作品模式：
+    - 純文字輸入：在本地切句編號，要求 Gemini 只回傳 id、tgt、note 與 vocab（禁止重複輸出 src），降低 RECITATION 風險。
+    - 圖片輸入：由 Gemini 辨識圖片正文並回傳 src、tgt、note 與 vocab。
+    """
     cleaned = (text or "").strip()
     img_list = [img for img in (images or []) if isinstance(img, dict) and img.get("data_base64")]
     if not cleaned and not img_list:
         raise GeminiAPIError("請先貼上要翻譯的文學文本，或上傳至少一張書頁圖片。")
 
-    input_blocks: List[str] = []
-    if img_list:
-        input_blocks.append(
+    if not img_list:
+        local_sents = split_sentences_local(cleaned, start_id=1)
+        numbered_lines = "\n".join(f"[{s['id']}] {s['src']}" for s in local_sents)
+
+        prompt = f"""你是一位精通外語文學與繁體中文（台灣慣用語）的專業文學譯者與英文教學專家。
+以下已將外語文學原文按句切分並編號，請完成兩項任務並嚴格以單一 JSON 物件回傳（不要加上任何 JSON 以外的文字）：
+
+【任務一：逐句編號文學翻譯（sentences）】
+1. 針對每一個編號 `id`，在 `tgt` 寫出對應的繁體中文翻譯。**嚴禁在 JSON 中重複輸出原文 `src` 欄位**，以節省輸出並避免觸發複述保護。
+2. 在保留原文語意、語氣、意象與情感張力的前提下，遇到道地俚語、雙關語（pun）、文化笑話或修辭時，請翻成自然流暢、有韻味的繁體中文，不必為了表面字對字而翻得生硬。
+3. 請務必為每一個輸入編號都產出對應的 `id` 與 `tgt`。
+4. 若某一句包含雙關語、文化典故或較大幅度意譯，請在該句的 `note` 欄位用 1～2 句簡短說明原文的梗或字面意義；一般無需特別說明的句子，`note` 請填 `null`。
+
+【任務二：台灣高中程度（含）以上單字與片語表（vocab）】
+1. 從原文挑選屬於「台灣高中英文程度（含）以上」的重要單字與慣用片語（約大考中心 7000 單字 Level 3～6、大學詞彙、進階文學片語，約 CEFR B1+～C2）。
+2. 請嚴格排除國小與國中基礎單字（例如 happy, house, people, walk, important 等）。
+3. 每個項目請提供：`word`（原形單字或片語）、`pos`（詞性，如 n. / v. / adj. / adv. / phr.）、`meaning`（核心中文釋義）、`context_meaning`（在此段語境中的確切含義）、`level`（請從「高中基礎 (Level 3-4)」、「高中進階 (Level 5-6)」、「大學／文學進階」擇一標註）。
+
+【嚴格 JSON 輸出格式（禁止輸出 src）】
+{{
+  "sentences": [
+    {{
+      "id": 1,
+      "tgt": "對應的道地繁體中文翻譯。",
+      "note": null
+    }}
+  ],
+  "vocab": [
+    {{
+      "word": "ephemeral",
+      "pos": "adj.",
+      "meaning": "短暫的、朝生暮死的",
+      "context_meaning": "在此句中形容青春記憶轉瞬即逝",
+      "level": "大學／文學進階"
+    }}
+  ]
+}}
+
+【已編號的原文如下】
+{numbered_lines}"""
+
+        parsed, usage = _generate_json(api_key, model, prompt, temperature=0.35, timeout=120)
+        sentences = _merge_translations_with_local(
+            local_sents,
+            parsed.get("sentences") or [],
+            include_note=True,
+        )
+    else:
+        input_blocks: List[str] = [
             f"【圖片輸入】\n"
             f"已附上 {len(img_list)} 張外語文學書頁／截圖。請依圖片順序完整辨識其中的外語正文"
             f"（自動忽略頁碼、頁首書名與無關邊框），並將辨識後的原文逐句填入 `sentences[].src`。"
-        )
-    if cleaned:
-        input_blocks.append(f"【文字輸入】\n{cleaned}")
-    input_section = "\n\n".join(input_blocks)
+        ]
+        if cleaned:
+            input_blocks.append(f"【補充文字輸入】\n{cleaned}")
+        input_section = "\n\n".join(input_blocks)
 
-    prompt = f"""你是一位精通外語文學與繁體中文（台灣慣用語）的專業文學譯者與英文教學專家。
-請處理以下外語文學內容（可能來自圖片、純文字，或兩者合併），完成兩項任務並嚴格以單一 JSON 物件回傳（不要加上任何 JSON 以外的文字）：
+        prompt = f"""你是一位精通外語文學與繁體中文（台灣慣用語）的專業文學譯者與英文教學專家。
+請處理以下外語文學內容，完成兩項任務並嚴格以單一 JSON 物件回傳（不要加上任何 JSON 以外的文字）：
 
 【任務一：逐句對齊文學翻譯（sentences）】
 1. 將原文自然切分為句子，保留原文每一句的完整性於 `src`，並在 `tgt` 寫出對應的繁體中文翻譯。
@@ -328,26 +466,26 @@ def translate_literature(
 
 {input_section}"""
 
-    parsed, usage = _generate_json(
-        api_key,
-        model,
-        prompt,
-        temperature=0.35,
-        timeout=150 if img_list else 120,
-        images=img_list,
-    )
+        parsed, usage = _generate_json(
+            api_key,
+            model,
+            prompt,
+            temperature=0.35,
+            timeout=150,
+            images=img_list,
+        )
 
-    raw_sentences = parsed.get("sentences") or []
-    sentences: List[Dict[str, Any]] = []
-    for idx, item in enumerate(raw_sentences, start=1):
-        if not isinstance(item, dict):
-            continue
-        src = str(item.get("src") or "").strip()
-        tgt = str(item.get("tgt") or "").strip()
-        note_raw = item.get("note")
-        note = str(note_raw).strip() if note_raw is not None and str(note_raw).strip() else None
-        if src or tgt:
-            sentences.append({"id": idx, "src": src, "tgt": tgt, "note": note})
+        raw_sentences = parsed.get("sentences") or []
+        sentences = []
+        for idx, item in enumerate(raw_sentences, start=1):
+            if not isinstance(item, dict):
+                continue
+            src = str(item.get("src") or "").strip()
+            tgt = str(item.get("tgt") or "").strip()
+            note_raw = item.get("note")
+            note = str(note_raw).strip() if note_raw is not None and str(note_raw).strip() else None
+            if src or tgt:
+                sentences.append({"id": idx, "src": src, "tgt": tgt, "note": note})
 
     raw_vocab = parsed.get("vocab") or []
     vocab: List[Dict[str, str]] = []
@@ -376,46 +514,44 @@ def translate_paper_chunk(
     chunk_text: str,
     start_id: int = 1,
 ) -> Dict[str, Any]:
-    """學術 Paper 模式（單段翻譯）：忠實精確翻譯，關鍵術語保留英文括號對照，逐句對齊。"""
+    """學術 Paper 模式（單段翻譯）：本地切句編號，要求 Gemini 只回傳 id 與 tgt（禁止重複輸出 src）。"""
     cleaned = (chunk_text or "").strip()
     if not cleaned:
         return {"sentences": [], "usage": {}}
 
-    prompt = f"""你是一位專業的學術論文翻譯專家，請將以下英文論文段落逐句翻譯為忠實、精確、流暢的繁體中文（台灣學術慣用語）。
+    local_sents = split_sentences_local(cleaned, start_id=start_id)
+    if not local_sents:
+        return {"sentences": [], "usage": {}}
+
+    numbered_lines = "\n".join(f"[{s['id']}] {s['src']}" for s in local_sents)
+
+    prompt = f"""你是一位專業的學術論文翻譯專家，以下已將英文論文段落按句切分並編號，請逐句翻譯為忠實、精確、流暢的繁體中文（台灣學術慣用語）。
 
 【翻譯規範】
 1. 嚴格忠實於原文專業定義與邏輯，不得自行刪減數據、條件或改寫研究結論。
 2. 關鍵學術專有名詞、模型或演算法名稱在首次出現或關鍵處保留英文括號對照，例如：`注意力機制（Attention Mechanism）`。
 3. 數學符號、變數名稱、引用標記（如 [1], Eq. (2), Table 1）請原樣保留。
-4. 逐句對齊切分，每句對應一個物件，回傳嚴格 JSON（不要包含任何 JSON 以外的說明文字）。
+4. 請針對每一個編號 `id` 只輸出 `id` 與 `tgt`，**嚴禁在 JSON 中重複輸出原文 `src` 欄位**（以防觸發複述保護並節省 Token）。
 
-【嚴格 JSON 輸出格式】
+【嚴格 JSON 輸出格式（禁止輸出 src）】
 {{
   "sentences": [
     {{
-      "id": 1,
-      "src": "We propose a novel architecture...",
+      "id": {start_id},
       "tgt": "我們提出了一種新穎的架構⋯⋯"
     }}
   ]
 }}
 
-【論文段落如下】
-{cleaned}"""
+【已編號的論文原文如下】
+{numbered_lines}"""
 
     parsed, usage = _generate_json(api_key, model, prompt, temperature=0.2, timeout=120)
-
-    raw_sentences = parsed.get("sentences") or []
-    sentences: List[Dict[str, Any]] = []
-    next_id = start_id
-    for item in raw_sentences:
-        if not isinstance(item, dict):
-            continue
-        src = str(item.get("src") or "").strip()
-        tgt = str(item.get("tgt") or "").strip()
-        if src or tgt:
-            sentences.append({"id": next_id, "src": src, "tgt": tgt})
-            next_id += 1
+    sentences = _merge_translations_with_local(
+        local_sents,
+        parsed.get("sentences") or [],
+        include_note=False,
+    )
 
     return {"sentences": sentences, "usage": usage}
 
